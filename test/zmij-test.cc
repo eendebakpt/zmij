@@ -752,6 +752,165 @@ TEST(double_test, to_decimal) {
   EXPECT_EQ(dec.sig, garlic);
 }
 
+#if ZMIJ_C
+// Returns the digits of to_decimal_big as d.ddde<lead_exp>.
+auto big_decimal_digits(double value, int precision, zmij_format fmt)
+    -> std::string {
+  char buffer[zmij_big_decimal_buffer_size];
+  zmij_big_decimal dec = zmij_to_decimal_big(buffer, value, precision, fmt);
+  EXPECT_GE(dec.digits, buffer);
+  EXPECT_LE(dec.digits + dec.num_digits, buffer + sizeof(buffer));
+  EXPECT_EQ(dec.negative, std::signbit(value));
+  return std::string(dec.digits, dec.num_digits) + "e" +
+         std::to_string(dec.lead_exp);
+}
+
+// Reduces printf %e or %f output to the significant digits, without trailing
+// zeros, and the exponent of the first one, in the format of
+// big_decimal_digits.
+auto reference_digits(std::string text) -> std::string {
+  if (text[0] == '-') text.erase(0, 1);
+  int exp = 0;
+  size_t e = text.find('e');
+  if (e != std::string::npos) {
+    exp = atoi(text.c_str() + e + 1);
+    text.erase(e);
+  }
+  size_t point = text.find('.');
+  int int_len = int(point != std::string::npos ? point : text.size());
+  if (point != std::string::npos) text.erase(point, 1);
+  size_t lead = text.find_first_not_of('0');
+  if (lead == std::string::npos) return "0e0";
+  text.erase(0, lead);
+  text.erase(text.find_last_not_of('0') + 1);
+  return text + "e" + std::to_string(int_len - int(lead) - 1 + exp);
+}
+
+auto strip_zeros(std::string digits) -> std::string {
+  size_t e = digits.find('e');
+  size_t last = digits.find_last_not_of('0', e - 1);
+  if (last == std::string::npos) last = 0;  // keep the single digit of zero
+  return digits.erase(last + 1, e - last - 1);
+}
+
+// to_decimal_big must give the digits printf's %e, %f and %g print, at any
+// precision.
+TEST(double_test, to_decimal_big) {
+  auto check = [](double value, int precision) {
+    char ref[1200];
+    snprintf(ref, sizeof(ref), "%.*e", precision, value);
+    EXPECT_EQ(strip_zeros(big_decimal_digits(value, precision,
+                                             zmij_format_scientific)),
+              reference_digits(ref))
+        << "scientific value=" << value << " precision=" << precision;
+    snprintf(ref, sizeof(ref), "%.*f", precision, value);
+    EXPECT_EQ(
+        strip_zeros(big_decimal_digits(value, precision, zmij_format_fixed)),
+        reference_digits(ref))
+        << "fixed value=" << value << " precision=" << precision;
+    if (precision == 0) return;
+    // %g with precision P has the digits of %e with precision P - 1.
+    snprintf(ref, sizeof(ref), "%.*e", precision - 1, value);
+    EXPECT_EQ(
+        strip_zeros(big_decimal_digits(value, precision, zmij_format_general)),
+        reference_digits(ref))
+        << "general value=" << value << " precision=" << precision;
+  };
+  const double values[] = {1.0,
+                           2.0,
+                           0.1,
+                           0.5,
+                           1.5,
+                           1.25,
+                           2.5,
+                           0.125,
+                           9.5,
+                           0.95,
+                           99.5,
+                           999.9999,
+                           3.141592653589793,
+                           1234.5678,
+                           1e22,
+                           1e23,
+                           1e300,
+                           1e-300,
+                           9.6e-19,
+                           9.999999999999999e22,
+                           1.7976931348623157e308,   // DBL_MAX
+                           2.2250738585072014e-308,  // smallest normal
+                           2.225073858507201e-308,   // largest subnormal
+                           5e-324};                  // smallest subnormal
+  for (double value : values) {
+    for (int precision : {0,  1,  2,  3,  6,   15,  16,  17, 18,
+                          19, 20, 25, 40, 100, 300, 767, 800}) {
+      check(value, precision);
+      check(-value, precision);
+    }
+  }
+}
+
+TEST(double_test, to_decimal_big_digits) {
+  // Rounded to the requested precision: 1234.5678 -> 1234.57.
+  EXPECT_EQ(big_decimal_digits(1234.5678, 2, zmij_format_fixed), "123457e3");
+  EXPECT_EQ(big_decimal_digits(1234.5678, 2, zmij_format_scientific), "123e3");
+  EXPECT_EQ(big_decimal_digits(1234.5678, 2, zmij_format_general), "12e3");
+  // A shorter exact value isn't padded to the precision.
+  EXPECT_EQ(strip_zeros(big_decimal_digits(1.5, 30, zmij_format_fixed)),
+            "15e0");
+  EXPECT_LT(big_decimal_digits(1.5, 100, zmij_format_fixed).size(), 100);
+  // A carry out of the leading digit moves lead_exp: 9.99 -> 10.0.
+  EXPECT_EQ(big_decimal_digits(9.99, 1, zmij_format_fixed), "10e1");
+  EXPECT_EQ(big_decimal_digits(9.99, 1, zmij_format_scientific), "10e1");
+  // Ties round to even: 0.5, 1.5, 2.5 and 0.125 are exact.
+  EXPECT_EQ(big_decimal_digits(0.5, 0, zmij_format_fixed), "0e0");
+  EXPECT_EQ(big_decimal_digits(1.5, 0, zmij_format_fixed), "2e0");
+  EXPECT_EQ(big_decimal_digits(2.5, 0, zmij_format_fixed), "2e0");
+  EXPECT_EQ(big_decimal_digits(0.125, 2, zmij_format_fixed), "12e-1");
+  // Below half a unit in the last place, and just above it.
+  EXPECT_EQ(big_decimal_digits(0.001, 2, zmij_format_fixed), "0e0");
+  EXPECT_EQ(big_decimal_digits(0.006, 2, zmij_format_fixed), "1e-2");
+  EXPECT_EQ(big_decimal_digits(0.0, 5, zmij_format_fixed), "0e0");
+  EXPECT_EQ(big_decimal_digits(-0.0, 5, zmij_format_scientific), "0e0");
+}
+
+// A negative fixed precision rounds to a multiple of 10**-precision.
+TEST(double_test, to_decimal_big_negative_precision) {
+  auto fixed = [](double value, int precision) {
+    return strip_zeros(big_decimal_digits(value, precision, zmij_format_fixed));
+  };
+  EXPECT_EQ(fixed(1234.5678, -2), "12e3");
+  EXPECT_EQ(fixed(1250.0, -2), "12e3");  // tie to even
+  EXPECT_EQ(fixed(1350.0, -2), "14e3");  // tie to even
+  EXPECT_EQ(fixed(1250.0000001, -2), "13e3");
+  EXPECT_EQ(fixed(9950.0, -2), "1e4");  // carry
+  EXPECT_EQ(fixed(500.0, -3), "0e0");   // tie to even
+  EXPECT_EQ(fixed(500.5, -3), "1e3");
+  EXPECT_EQ(fixed(1500.0, -3), "2e3");
+  EXPECT_EQ(fixed(499.0, -3), "0e0");
+  EXPECT_EQ(fixed(1.0, -5), "0e0");
+  EXPECT_EQ(fixed(-1234.5678, -2), "12e3");
+  // Beyond 18 significant digits the exact path takes over: 2**70 and DBL_MAX.
+  EXPECT_EQ(fixed(1180591620717411303424.0, -1), "118059162071741130342e21");
+  EXPECT_EQ(fixed(1180591620717411303424.0, -3), "1180591620717411303e21");
+  EXPECT_EQ(fixed(1.7976931348623157e308, -308), "2e308");
+  EXPECT_EQ(fixed(1.7976931348623157e308, -309), "0e0");
+  EXPECT_EQ(fixed(1.7976931348623157e308, -1000000), "0e0");
+}
+
+TEST(double_test, to_decimal_big_nonfinite) {
+  char buffer[zmij_big_decimal_buffer_size];
+  using limits = std::numeric_limits<double>;
+  for (double value :
+       {limits::infinity(), -limits::infinity(), limits::quiet_NaN()}) {
+    zmij_big_decimal dec =
+        zmij_to_decimal_big(buffer, value, 6, zmij_format_fixed);
+    EXPECT_EQ(dec.lead_exp, zmij_nonfinite_exp);
+    EXPECT_EQ(dec.num_digits, 0);
+    EXPECT_EQ(dec.negative, std::signbit(value));
+  }
+}
+#endif  // ZMIJ_C
+
 TEST(double_test, write_precision) {
   EXPECT_EQ(to_scientific(1.5, 1), "1.5e+00");
   EXPECT_EQ(to_scientific(1.0, 0), "1e+00");       // no point when precision 0
