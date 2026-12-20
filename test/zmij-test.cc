@@ -35,6 +35,28 @@ template <> struct buffer_sizes<double> {
 
 enum { nonfinite_exp = zmij_nonfinite_exp };
 
+enum class format {
+  scientific = zmij_format_scientific,
+  fixed = zmij_format_fixed,
+  general = zmij_format_general,
+};
+
+namespace detail {
+using big_decimal = zmij_detail_big_decimal;
+
+template <typename Float> struct float_traits;
+template <> struct float_traits<double> {
+  static const int big_limbs = zmij_detail_double_big_limbs;
+  static const int big_digits = zmij_detail_double_big_digits;
+};
+
+auto to_decimal_big(double value, int precision, format fmt, uint32_t* limbs,
+                    char* digits) noexcept -> big_decimal {
+  return zmij_detail_to_decimal_big(value, precision, zmij_format(fmt), limbs,
+                                    digits);
+}
+}  // namespace detail
+
 auto to_decimal(double value) noexcept -> zmij_decimal {
   return zmij_to_decimal(value);
 }
@@ -842,6 +864,41 @@ TEST(double_test, write_precision_irregular) {
 
 // Big precision (> 18) routes write_scientific, write_general, and write_fixed
 // through write_big; all must match printf's %e, %g, and %f.
+// Returns to_decimal_big's digits and leading exponent as "<digits>e<exp>".
+auto big_decimal_string(double value, int precision, zmij::format fmt)
+    -> std::string {
+  using traits = zmij::detail::float_traits<double>;
+  uint32_t limbs[traits::big_limbs];
+  char digits[traits::big_digits];
+  zmij::detail::big_decimal dec =
+      zmij::detail::to_decimal_big(value, precision, fmt, limbs, digits);
+  return std::string(dec.digits, size_t(dec.num_digits)) + "e" +
+         std::to_string(dec.lead_exp);
+}
+
+TEST(double_test, to_decimal_big) {
+  using zmij::format;
+  // general counts significant digits.
+  EXPECT_EQ(big_decimal_string(1e23, 21, format::general),
+            "999999999999999916114e22");
+  // scientific counts fractional digits; a shorter exact value isn't padded.
+  EXPECT_EQ(big_decimal_string(0.3, 60, format::scientific),
+            "299999999999999988897769753748434595763683319091796875e-1");
+  // Ties round to even.
+  EXPECT_EQ(big_decimal_string(0.125, 2, format::fixed), "12e-1");
+  EXPECT_EQ(big_decimal_string(0.375, 2, format::fixed), "38e-1");
+  // A carry out of the leading digit raises the exponent.
+  EXPECT_EQ(big_decimal_string(9.5, 1, format::general), "1e1");
+  // fixed can round all digits away, to 0 or up to 10**-precision.
+  EXPECT_EQ(big_decimal_string(0.001, 2, format::fixed), "0e0");
+  EXPECT_EQ(big_decimal_string(0.006, 2, format::fixed), "1e-2");
+  EXPECT_EQ(big_decimal_string(0.0, 3, format::scientific), "0e0");
+  EXPECT_EQ(big_decimal_string(5e-324, 17, format::general),
+            "49406564584124654e-324");
+  // The sign is ignored.
+  EXPECT_EQ(big_decimal_string(-2.5, 1, format::general), "2e0");
+}
+
 TEST(double_test, write_big) {
   auto check = [](double value, int precision) {
     char buf[1200], ref[1200];

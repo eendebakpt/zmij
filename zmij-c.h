@@ -35,6 +35,35 @@ size_t zmij_detail_write_fixed_big(char* out, size_t n, double value,
 char* zmij_detail_write_hex_f(float value, char* buffer);
 char* zmij_detail_write_hex(double value, char* buffer);
 
+// Floating-point formatting style. Values match zmij::format.
+typedef enum {
+  zmij_format_scientific = 1,
+  zmij_format_fixed = 2,
+  zmij_format_general = 3,
+} zmij_format;
+
+// Decimal digits, most significant first, and the exponent of the first one.
+typedef struct zmij_detail_big_decimal {
+  char* digits;
+  int num_digits;
+  int lead_exp;
+} zmij_detail_big_decimal;
+
+// Sizes of the limbs and digits arrays of zmij_detail_to_decimal_big.
+enum {
+  zmij_detail_double_big_limbs = 84,
+  zmij_detail_double_big_digits = 805,
+};
+
+// Computes the exact decimal digits of finite `value`, ignoring its sign, and
+// rounds them (ties to even) to `precision` digits in `fmt` notation like the
+// zmij_write functions. A shorter exact value isn't padded, and the digits may
+// end in zeros. Implementation detail like zmij::detail::to_decimal_big.
+zmij_detail_big_decimal zmij_detail_to_decimal_big(double value, int precision,
+                                                   zmij_format fmt,
+                                                   uint32_t* limbs,
+                                                   char* digits);
+
 // A decimal floating-point number (negative ? -1 : 1) * sig * pow(10, exp).
 // If exp is zmij_nonfinite_exp then the number is a NaN or an infinity and sig
 // holds the raw binary significand.

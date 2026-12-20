@@ -2444,13 +2444,6 @@ static char* write_bigint_digits(bigint n, char* end) {
   return p;
 }
 
-// Floating-point formatting style. Values match zmij::format.
-typedef enum {
-  zmij_format_scientific = 1,
-  zmij_format_fixed = 2,
-  zmij_format_general = 3,
-} zmij_format;
-
 // Emits the digit run digits[0..num_digits) with the decimal point placed per
 // lead_exp, in fixed or scientific notation. Fixed pads to decimal_places
 // fractional digits; scientific appends num_tail_zeros to the fraction.
@@ -2490,12 +2483,11 @@ static size_t write_number(writer* w, const char* digits, int num_digits,
   return write_zeros(w, decimal_places - num_lead_zeros - num_frac_digits);
 }
 
-// Decimal digits, most significant first, and the exponent of the first one.
-typedef struct {
-  char* digits;
-  int num_digits;
-  int lead_exp;
-} big_decimal;
+typedef zmij_detail_big_decimal big_decimal;
+
+static_assert((int)zmij_detail_double_big_limbs == (int)double_big_limbs &&
+                  (int)zmij_detail_double_big_digits == (int)double_big_digits,
+              "zmij-c.h is out of sync with the big-integer bounds");
 
 // Computes the exact decimal digits of num * 2**bin_exp into
 // digits[0..digits_size), consuming num, and rounds them (ties to even) to
@@ -2598,9 +2590,10 @@ static size_t write_big(writer* w, big_decimal dec, int precision,
 // Converts finite `value`, ignoring its sign, like the bigint overload.
 // `limbs` and `digits` must hold double_big_limbs and double_big_digits
 // elements.
-static big_decimal to_decimal_big_double(double value, int precision,
-                                         zmij_format fmt, uint32_t* limbs,
-                                         char* digits) {
+zmij_detail_big_decimal zmij_detail_to_decimal_big(double value, int precision,
+                                                   zmij_format fmt,
+                                                   uint32_t* limbs,
+                                                   char* digits) {
   uint64_t bits = double_to_bits(value);
   int64_t bin_exp = double_get_exp(bits);
   uint64_t bin_sig = double_get_sig(bits);
@@ -2636,7 +2629,7 @@ static size_t do_write_big(char* out, size_t n, double value, int precision,
     scratch_words = double_big_limbs + digit_words,
   };
   uint32_t scratch[scratch_words];
-  big_decimal dec = to_decimal_big_double(
+  big_decimal dec = zmij_detail_to_decimal_big(
       value, precision, fmt, scratch, (char*)(scratch + double_big_limbs));
   return write_big(&w, dec, precision, fmt);
 }
