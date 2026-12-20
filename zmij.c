@@ -2490,8 +2490,20 @@ static size_t write_number(writer* w, const char* digits, int num_digits,
   return write_zeros(w, decimal_places - num_lead_zeros - num_frac_digits);
 }
 
-static size_t write_big(writer* w, bigint num, int bin_exp, int precision,
-                        char* digits, int digits_size, zmij_format fmt) {
+// Decimal digits, most significant first, and the exponent of the first one.
+typedef struct {
+  char* digits;
+  int num_digits;
+  int lead_exp;
+} big_decimal;
+
+// Computes the exact decimal digits of num * 2**bin_exp into
+// digits[0..digits_size), consuming num, and rounds them (ties to even) to
+// `precision` digits in `fmt` notation like write_big. A shorter exact value
+// isn't padded, and the digits may end in zeros.
+static big_decimal to_decimal_big(bigint num, int bin_exp, int precision,
+                                  zmij_format fmt, char* digits,
+                                  int digits_size) {
   bool general = fmt == zmij_format_general;
   bool fixed = fmt == zmij_format_fixed;
   assert(precision >= general);
@@ -2558,18 +2570,48 @@ static size_t write_big(writer* w, bigint num, int bin_exp, int precision,
     }
   }
 
+  big_decimal dec = {p, num_digits, lead_exp};
+  return dec;
+}
+
+// Writes `dec`, rounded by to_decimal_big, in `fmt` notation with `precision`
+// digits.
+static size_t write_big(writer* w, big_decimal dec, int precision,
+                        zmij_format fmt) {
+  bool general = fmt == zmij_format_general;
+  bool fixed = fmt == zmij_format_fixed;
   int decimal_places = precision;  // fractional digit positions to emit
   if (general) {
     // Drop trailing zeros and pick fixed or scientific.
-    while (num_digits > 1 && p[num_digits - 1] == '0') --num_digits;
-    fixed = lead_exp >= -4 && lead_exp < precision;
-    decimal_places = num_digits - lead_exp - 1;
+    while (dec.num_digits > 1 && dec.digits[dec.num_digits - 1] == '0')
+      --dec.num_digits;
+    fixed = dec.lead_exp >= -4 && dec.lead_exp < precision;
+    decimal_places = dec.num_digits - dec.lead_exp - 1;
   }
 
   // %e pads the fraction to `precision` digits; %g and shortest emit none.
-  int num_tail_zeros = general ? 0 : precision - num_digits + 1;
-  return write_number(w, p, num_digits, lead_exp, fixed, decimal_places,
-                      num_tail_zeros);
+  int num_tail_zeros = general ? 0 : precision - dec.num_digits + 1;
+  return write_number(w, dec.digits, dec.num_digits, dec.lead_exp, fixed,
+                      decimal_places, num_tail_zeros);
+}
+
+// Converts finite `value`, ignoring its sign, like the bigint overload.
+// `limbs` and `digits` must hold double_big_limbs and double_big_digits
+// elements.
+static big_decimal to_decimal_big_double(double value, int precision,
+                                         zmij_format fmt, uint32_t* limbs,
+                                         char* digits) {
+  uint64_t bits = double_to_bits(value);
+  int64_t bin_exp = double_get_exp(bits);
+  uint64_t bin_sig = double_get_sig(bits);
+  if (ZMIJ_UNLIKELY(bin_exp == 0)) {
+    bin_exp = 1;  // subnormal or zero
+    bin_sig ^= double_implicit_bit;
+  }
+  bin_sig ^= double_implicit_bit;
+  bigint num = bigint_init(bin_sig, limbs, double_big_limbs);
+  return to_decimal_big(num, (int)(bin_exp - double_exp_offset), precision,
+                        fmt, digits, double_big_digits);
 }
 
 // Writes `value` with `precision` digits in `fmt` notation using exact
@@ -2578,25 +2620,14 @@ static size_t write_big(writer* w, bigint num, int bin_exp, int precision,
 static size_t do_write_big(char* out, size_t n, double value, int precision,
                            zmij_format fmt) {
   uint64_t bits = double_to_bits(value);
-  int64_t bin_exp = double_get_exp(bits);
-  uint64_t bin_sig = double_get_sig(bits);
 
   writer w;
   w.out = out;
   w.end = out + n;
   w.count = 0;
   if (double_is_negative(bits)) write_char(&w, '-');
-
-  bool is_normal = (unsigned)(bin_exp - 1) < (unsigned)(double_exp_mask - 1);
-  if (ZMIJ_UNLIKELY(!is_normal)) {
-    if (bin_exp != 0)  // inf or nan
-      return write_chars(&w, bin_sig != 0 ? "nan" : "inf", 3);
-    if (bin_sig != 0) normalize(&bin_sig, &bin_exp, double_num_sig_bits);
-    // Paired with the unconditional flip below, this leaves zero at zero and
-    // restores the implicit bit that normalize shifted in.
-    bin_sig ^= double_implicit_bit;
-  }
-  bin_sig ^= double_implicit_bit;
+  if (ZMIJ_UNLIKELY(double_get_exp(bits) == double_exp_mask))
+    return write_chars(&w, double_get_sig(bits) != 0 ? "nan" : "inf", 3);
 
   // One scratch block holds the big integer's limbs followed by the decimal
   // digits.
@@ -2605,9 +2636,9 @@ static size_t do_write_big(char* out, size_t n, double value, int precision,
     scratch_words = double_big_limbs + digit_words,
   };
   uint32_t scratch[scratch_words];
-  bigint num = bigint_init(bin_sig, scratch, double_big_limbs);
-  return write_big(&w, num, (int)(bin_exp - double_exp_offset), precision,
-                   (char*)(scratch + double_big_limbs), double_big_digits, fmt);
+  big_decimal dec = to_decimal_big_double(
+      value, precision, fmt, scratch, (char*)(scratch + double_big_limbs));
+  return write_big(&w, dec, precision, fmt);
 }
 
 // Shared implementation of the public write_scientific entry points.
